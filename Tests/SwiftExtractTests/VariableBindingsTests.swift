@@ -28,7 +28,7 @@ struct VariableBindingsSuite {
           public struct Tank {
             public var width: Int = 1, label: String = ""
             public var depth, height: Double
-            public let volume = 1, capacity: Int = 2
+            public let volume = computeVolume(), capacity: Int = 2
           }
           """
         )
@@ -43,7 +43,7 @@ struct VariableBindingsSuite {
     #expect(getters.map(\.functionSignature.result.type.description) == ["Int", "String", "Double", "Double", "Int"])
     #expect(tank.variables.filter { $0.apiKind == .setter }.map(\.name) == ["width", "label", "depth", "height"])
 
-    // `volume` has no type annotation, so only it is skipped.
+    // `volume` has no type annotation and its type can't be inferred, so only it is skipped.
     #expect(sink.diagnostics.map(\.declarationName) == ["Tank.volume"])
   }
 }
