@@ -92,6 +92,16 @@ public protocol SwiftExtractConfiguration {
   /// form. Default: false.
   var allowUnresolvedTypeReferences: Bool { get }
 
+  /// Whether a property without a type annotation gets the type of its initial
+  /// value, when the value decides the type without type checking: a literal
+  /// (`let count = 1`), an enum case (`let style = Style.linear`), or a call to
+  /// an initializer that can't fail (`let metadata = Metadata()`).
+  ///
+  /// When `false`, or when the initial value doesn't decide the type, the
+  /// property is skipped and reported as missing a type annotation.
+  /// Default: true.
+  var inferUnannotatedPropertyTypes: Bool { get }
+
   /// Whether the given module name has stub declarations configured.
   func hasImportedModuleStub(moduleOfNominal moduleName: String) -> Bool
 }
@@ -102,6 +112,8 @@ extension SwiftExtractConfiguration {
   public var availableImportModules: Set<String> { [] }
 
   public var allowUnresolvedTypeReferences: Bool { false }
+
+  public var inferUnannotatedPropertyTypes: Bool { true }
 
   public var unresolvedTypeHint: String? { nil }
 
@@ -124,6 +136,7 @@ public struct DefaultSwiftExtractConfiguration: SwiftExtractConfiguration {
   public var logLevel: LogLevel?
   public var availableImportModules: Set<String>
   public var allowUnresolvedTypeReferences: Bool
+  public var inferUnannotatedPropertyTypes: Bool
 
   public init(
     swiftModule: String? = nil,
@@ -135,7 +148,8 @@ public struct DefaultSwiftExtractConfiguration: SwiftExtractConfiguration {
     importedModuleStubs: [String: [String]]? = nil,
     availableImportModules: Set<String> = [],
     allowUnresolvedTypeReferences: Bool = false,
-    buildConfiguration: (any BuildConfiguration)? = nil
+    buildConfiguration: (any BuildConfiguration)? = nil,
+    inferUnannotatedPropertyTypes: Bool = true
   ) {
     self.swiftModule = swiftModule
     self.effectiveMinimumInputAccessLevelMode = accessLevel
@@ -147,5 +161,6 @@ public struct DefaultSwiftExtractConfiguration: SwiftExtractConfiguration {
     self.availableImportModules = availableImportModules
     self.allowUnresolvedTypeReferences = allowUnresolvedTypeReferences
     self.buildConfiguration = buildConfiguration
+    self.inferUnannotatedPropertyTypes = inferUnannotatedPropertyTypes
   }
 }

@@ -118,9 +118,16 @@ struct InferredPropertyTypeSuite {
     }
     """
 
-  func analyzeSource() throws -> (result: AnalysisResult, sink: CollectingDiagnosticsSink) {
+  func analyzeSource(
+    config: (any SwiftExtractConfiguration)? = nil
+  ) throws -> (result: AnalysisResult, sink: CollectingDiagnosticsSink) {
     let sink = CollectingDiagnosticsSink()
-    let result = try analyze(sources: [("/fake/Source.swift", source)], moduleName: "Events", diagnosticsSink: sink)
+    let result = try analyze(
+      sources: [("/fake/Source.swift", source)],
+      moduleName: "Events",
+      config: config,
+      diagnosticsSink: sink
+    )
     return (result, sink)
   }
 
@@ -152,6 +159,19 @@ struct InferredPropertyTypeSuite {
     #expect(types["width"] == "Int")
     #expect(types["label"] == "String")
     #expect(types["alias"] == "Metadata")
+  }
+
+  @Test func inferenceCanBeDisabled() throws {
+    let config = DefaultSwiftExtractConfiguration(swiftModule: "Events", inferUnannotatedPropertyTypes: false)
+    let (result, sink) = try analyzeSource(config: config)
+    let types = try getterTypes(of: "Event", in: result)
+    let skipped = sink.diagnostics.map(\.declarationName)
+    for name in ["integer", "text", "style", "customStyle", "metadata", "payload", "empty", "width", "label", "alias"] {
+      #expect(types[name] == nil, "\(name) was inferred as \(types[name] ?? "")")
+      #expect(skipped.contains("Event.\(name)"), "\(name) was skipped without a diagnostic")
+    }
+    // Annotated properties are extracted as before.
+    #expect(try getterTypes(of: "Metadata", in: result)["count"] == "Int")
   }
 
   @Test func initialValuesThatMayHaveAnotherTypeAreSkipped() throws {

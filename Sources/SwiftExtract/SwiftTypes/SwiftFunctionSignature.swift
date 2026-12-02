@@ -520,7 +520,7 @@ extension SwiftFunctionSignature {
     let valueType: SwiftType
     if let varTypeNode = varNode.typeAnnotation(of: binding)?.type {
       valueType = try SwiftType(varTypeNode, lookupContext: lookupContext)
-    } else if let initializer = binding.initializer?.value,
+    } else if lookupContext.inferUnannotatedPropertyTypes, let initializer = binding.initializer?.value,
       let inferred = Self.inferredType(of: initializer, enclosingType: enclosingType, lookupContext: lookupContext)
     {
       valueType = inferred

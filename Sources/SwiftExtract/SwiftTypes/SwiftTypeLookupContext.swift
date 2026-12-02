@@ -28,6 +28,11 @@ public class SwiftTypeLookupContext {
   /// `SwiftExtractConfiguration.allowUnresolvedTypeReferences`.
   public var allowUnresolvedTypeReferences: Bool = false
 
+  /// When true, a property without a type annotation gets the type of its
+  /// initial value, when the value decides it. See
+  /// `SwiftExtractConfiguration.inferUnannotatedPropertyTypes`.
+  public var inferUnannotatedPropertyTypes: Bool = true
+
   private var typeDecls: [Syntax.ID: SwiftTypeDeclaration] = [:]
 
   /// Set of typealias syntax ids currently being resolved, to break

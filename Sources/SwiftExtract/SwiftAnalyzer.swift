@@ -323,6 +323,8 @@ extension SwiftAnalyzer {
     self.lookupContext = SwiftTypeLookupContext(symbolTable: symbolTable)
     self.lookupContext.allowUnresolvedTypeReferences =
       self.config.allowUnresolvedTypeReferences
+    self.lookupContext.inferUnannotatedPropertyTypes =
+      self.config.inferUnannotatedPropertyTypes
   }
 
   /// Check if any of the extracted decls uses a nominal declaration that satisfies
