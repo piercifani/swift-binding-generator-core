@@ -171,8 +171,14 @@ extension SwiftFunctionSignature {
     enclosingType: SwiftType,
     lookupContext: SwiftTypeLookupContext
   ) throws {
+    // An associated value is stored in the enum, so a closure payload is always escaping.
     let parameters = try node.parameterClause?.parameters.map { param in
-      try SwiftParameter(param, lookupContext: lookupContext)
+      var parameter = try SwiftParameter(param, lookupContext: lookupContext)
+      if case .function(var functionType) = parameter.type {
+        functionType.isEscaping = true
+        parameter.type = .function(functionType)
+      }
+      return parameter
     }
 
     self.init(
@@ -546,8 +552,14 @@ extension SwiftFunctionSignature {
     self.thrownTypedError = accessorEffects?.thrownTypedError
 
     if isSet {
+      // A closure stored in a variable is always escaping, so its setter's `newValue` is too.
+      var newValueType = valueType
+      if case .function(var functionType) = valueType {
+        functionType.isEscaping = true
+        newValueType = .function(functionType)
+      }
       self.parameters = [
-        SwiftParameter(convention: .byValue, parameterName: "newValue", type: valueType)
+        SwiftParameter(convention: .byValue, parameterName: "newValue", type: newValueType)
       ]
       self.result = .void
     } else {
