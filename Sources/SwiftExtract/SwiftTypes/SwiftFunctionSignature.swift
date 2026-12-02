@@ -355,10 +355,13 @@ extension SwiftFunctionSignature {
   /// The type of an unannotated variable, in the cases where its initial value decides it without
   /// type checking:
   /// - a literal: `42`, `-1`, `1.5`, `"text"`, `true`;
-  /// - an enum case: `Style.linear`, `Result.failure(error)`;
+  /// - an enum case: `Style.linear`, `Style.custom(2)`;
   /// - an initializer call `T(...)` (or `A.B(...)`, `Self(...)`), when `T` is declared in the analyzed
   ///   sources and the initializer it calls can't fail: a matching `init` that isn't `init?`, `init!`,
-  ///   `throws` or `async`, or a struct's implicit initializer.
+  ///   `throws` or `async`, or a struct's implicit memberwise initializer.
+  ///
+  /// Generic types are left out, since the expression doesn't spell out their generic arguments:
+  /// `Tank(fish: [1])` is a `Tank<Int>`.
   ///
   /// Anything else, such as `makeValue()` or `URL(string:)`, still needs a type annotation.
   static func inferredType(
@@ -391,26 +394,54 @@ extension SwiftFunctionSignature {
     }
     let callee = call?.calledExpression ?? expr
 
-    // `T(...)`
+    // `T(...)`, when the initializer it calls can't fail. Standard library and Foundation types are
+    // left out: their initializers aren't declared in the analyzed sources, and many of them can fail
+    // (`Int("1")`, `URL(string:)`).
     if let call, let type = namedType(callee, enclosingType: enclosingType, lookupContext: lookupContext),
-      case .nominal(let nominal) = type,
-      nominal.nominalTypeDecl.hasInitializerThatCannotFail(labels: call.arguments.map { $0.label?.text ?? "_" })
+      case .nominal(let nominal) = type
     {
-      return type
+      let decl = nominal.nominalTypeDecl
+      let labels = call.arguments.map { $0.label?.text ?? "_" }
+      if decl.knownTypeKind == nil && !decl.isUnresolvedTypePlaceholder
+        && decl.hasInitializer(labels: labels)
+        && !decl.hasFailableInitializer(labels: labels)
+        && !decl.hasThrowingInitializer(labels: labels)
+        && !decl.hasAsyncInitializer(labels: labels)
+      {
+        return type
+      }
     }
     // `T.someCase` or `T.someCase(...)`
     if let member = callee.as(MemberAccessExprSyntax.self), let base = member.base,
       let type = namedType(base, enclosingType: enclosingType, lookupContext: lookupContext),
       case .nominal(let nominal) = type,
-      nominal.nominalTypeDecl.hasEnumCase(named: member.declName.baseName.text)
+      nominal.nominalTypeDecl.hasEnumCase(named: member.declName.baseName.text, called: call != nil)
     {
       return type
     }
     return nil
   }
 
-  /// The nominal type an expression names: `Foo`, `A.B` or `Self`, looked up in the enclosing type first.
+  /// The non-generic nominal type an expression names: `Foo`, `A.B` or `Self`, looked up in the
+  /// enclosing type first.
+  ///
+  /// Generic types and types nested in one are left out, because their generic arguments would have
+  /// to be inferred: `Tank(fish: [1])` names `Tank`, but is a `Tank<Int>`.
   private static func namedType(
+    _ expr: ExprSyntax,
+    enclosingType: SwiftType?,
+    lookupContext: SwiftTypeLookupContext
+  ) -> SwiftType? {
+    guard let type = anyNamedType(expr, enclosingType: enclosingType, lookupContext: lookupContext),
+      case .nominal(let nominal) = type, !nominal.nominalTypeDecl.isInGenericContext
+    else {
+      return nil
+    }
+    return type
+  }
+
+  /// The nominal type an expression names: `Foo`, `A.B` or `Self`, looked up in the enclosing type first.
+  private static func anyNamedType(
     _ expr: ExprSyntax,
     enclosingType: SwiftType?,
     lookupContext: SwiftTypeLookupContext
@@ -751,34 +782,86 @@ public enum SwiftFunctionTranslationError: Error {
 }
 
 extension SwiftNominalTypeDeclaration {
-  /// Whether `name` is a case of this enum.
-  fileprivate func hasEnumCase(named name: String) -> Bool {
+  /// Whether this type, or a type it's nested in, is generic.
+  fileprivate var isInGenericContext: Bool {
+    isGeneric || (parent?.isInGenericContext ?? false)
+  }
+
+  /// Whether `name` is a case of this enum that produces a value of the enum where it's written: a case
+  /// with associated values when it's called, `Style.custom(2)`, and a case without when it isn't,
+  /// `Style.linear`. A case with associated values that isn't called, `Style.custom`, is a function.
+  fileprivate func hasEnumCase(named name: String, called: Bool) -> Bool {
     kind == .enum
       && syntax.memberBlock.members.contains { member in
-        member.decl.as(EnumCaseDeclSyntax.self)?.elements.contains { $0.name.text == name } ?? false
+        member.decl.as(EnumCaseDeclSyntax.self)?.elements.contains {
+          $0.name.text == name && ($0.parameterClause != nil) == called
+        } ?? false
       }
   }
 
-  /// Whether a call with these argument labels creates a value of this type for sure: every initializer
-  /// it may call is declared in the type's body and is neither failable, `throws` nor `async`, or the
-  /// type is a struct without declared initializers, so the call is its implicit initializer.
+  /// Whether a call with these argument labels calls an initializer of this type: one declared in its
+  /// body, or the implicit memberwise initializer of a struct without declared initializers, when every
+  /// label names one of its stored properties.
   ///
-  /// Known standard library and Foundation types are left out: their initializers aren't declared
-  /// here, and many of them can fail (`Int("1")`, `URL(string:)`).
-  fileprivate func hasInitializerThatCannotFail(labels: [String]) -> Bool {
-    guard knownTypeKind == nil, !isUnresolvedTypePlaceholder else {
-      return false
+  /// Initializers declared in extensions aren't visible here. That's why the memberwise case checks
+  /// the labels: `Gauge(reading:)` may be an `init?(reading:)` declared in an extension.
+  fileprivate func hasInitializer(labels: [String]) -> Bool {
+    if !syntax.memberBlock.members.contains(where: { $0.decl.is(InitializerDeclSyntax.self) }) {
+      return kind == .struct && Set(labels).isSubset(of: storedInstancePropertyNames)
     }
-    let initializers = syntax.memberBlock.members.compactMap { $0.decl.as(InitializerDeclSyntax.self) }
-    guard !initializers.isEmpty else {
-      return kind == .struct
-    }
-    let candidates = initializers.filter { callableLabelLists(of: $0.signature.parameterClause.parameters).contains(labels) }
-    return !candidates.isEmpty
-      && candidates.allSatisfy { initializer in
-        initializer.optionalMark == nil && initializer.signature.effectSpecifiers?.throwsClause == nil
-          && initializer.signature.effectSpecifiers?.asyncSpecifier == nil
+    return !declaredInitializers(labels: labels).isEmpty
+  }
+
+  /// Whether a call with these argument labels may call a failable initializer, `init?` or `init!`.
+  fileprivate func hasFailableInitializer(labels: [String]) -> Bool {
+    declaredInitializers(labels: labels).contains { $0.optionalMark != nil }
+  }
+
+  /// Whether a call with these argument labels may call a `throws` initializer.
+  fileprivate func hasThrowingInitializer(labels: [String]) -> Bool {
+    declaredInitializers(labels: labels).contains { $0.signature.effectSpecifiers?.throwsClause != nil }
+  }
+
+  /// Whether a call with these argument labels may call an `async` initializer.
+  fileprivate func hasAsyncInitializer(labels: [String]) -> Bool {
+    declaredInitializers(labels: labels).contains { $0.signature.effectSpecifiers?.asyncSpecifier != nil }
+  }
+
+  /// The initializers declared in this type's body that a call with these argument labels may call.
+  private func declaredInitializers(labels: [String]) -> [InitializerDeclSyntax] {
+    syntax.memberBlock.members
+      .compactMap { $0.decl.as(InitializerDeclSyntax.self) }
+      .filter { callableLabelLists(of: $0.signature.parameterClause.parameters).contains(labels) }
+  }
+
+  /// The names of the stored instance properties declared in this type's body, which are the labels
+  /// of a struct's memberwise initializer.
+  private var storedInstancePropertyNames: Set<String> {
+    var names: Set<String> = []
+    for member in syntax.memberBlock.members {
+      guard let variable = member.decl.as(VariableDeclSyntax.self),
+        !variable.modifiers.contains(where: { $0.name.tokenKind == .keyword(.static) || $0.name.tokenKind == .keyword(.class) })
+      else {
+        continue
       }
+      for binding in variable.bindings {
+        guard let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else {
+          continue
+        }
+        switch binding.accessorBlock?.accessors {
+        case nil:
+          names.insert(name)
+        case .getter:
+          continue
+        case .accessors(let accessors):
+          // Only observers (`willSet`, `didSet`) keep a property stored.
+          if accessors.allSatisfy({ [.keyword(.willSet), .keyword(.didSet)].contains($0.accessorSpecifier.tokenKind) }) {
+            names.insert(name)
+          }
+        }
+      }
+    }
+    return names
   }
 }
 
