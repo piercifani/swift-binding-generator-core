@@ -26,7 +26,16 @@ struct InferredPropertyTypeSuite {
     }
     public struct Metadata {
       public var count: Int = 0
+      public var name = "metadata"
       public static let standard = Metadata()
+    }
+    public struct Shelf {
+      public struct Label {}
+      public static let label: Label = Label()
+    }
+    public struct Loop {
+      public static let first = Loop.second
+      public static let second = Loop.first
     }
     public struct Token {
       public init(raw: String) {}
@@ -80,6 +89,12 @@ struct InferredPropertyTypeSuite {
       public static let empty = Self()
       public let width = 1, label = "fish"
       public let alias = Alias()
+      public let numbers = [1, 2]
+      public let styles = [Style.linear, Style.custom(1)]
+      public let standard = Metadata.standard
+      public let shelfLabel = Shelf.label
+      public let count = Metadata().count
+      public let name = Metadata.standard.name
 
       // Not inferred: the initial value may have another type than the one syntax suggests
       public let failable = Token(checked: "a")
@@ -89,6 +104,11 @@ struct InferredPropertyTypeSuite {
       public let url = URL(string: "https://swift.org")
       public let computed = makeValue()
       public let unknownCase = Style.missing
+      public let mixedArray = [1, 1.5]
+      public let emptyArray = []
+      public let unknownMember = Metadata().missing
+      public let method = Metadata.standard.count.description
+      public let loop = Loop.first
     }
 
     public struct Unsupported {
@@ -107,12 +127,10 @@ struct InferredPropertyTypeSuite {
       public let genericEnumCase = Feeding.some(1)
       public let genericEnumCaseExplicitArguments = Feeding<Int>.none
       public let negativeDouble = -1.5
-      public let array = [1, 2]
       public let dictionary = ["a": 1]
       public let arithmetic = 1 + 2
       public let classImplicitInit = FishTank()
       public let explicitInit = Metadata.init()
-      public let staticMember = Metadata.standard
       public let genericTypealias = IntTank(fish: [1])
       public let stdlibInit = String()
     }
@@ -159,6 +177,12 @@ struct InferredPropertyTypeSuite {
     #expect(types["width"] == "Int")
     #expect(types["label"] == "String")
     #expect(types["alias"] == "Metadata")
+    #expect(types["numbers"] == "[Int]")
+    #expect(types["styles"] == "[Style]")
+    #expect(types["standard"] == "Metadata")
+    #expect(types["shelfLabel"] == "Shelf.Label")
+    #expect(types["count"] == "Int")
+    #expect(types["name"] == "String")
   }
 
   @Test func inferenceCanBeDisabled() throws {
@@ -178,7 +202,10 @@ struct InferredPropertyTypeSuite {
     let (result, sink) = try analyzeSource()
     let types = try getterTypes(of: "Event", in: result)
     let skipped = sink.diagnostics.map(\.declarationName)
-    for name in ["failable", "throwing", "asynchronous", "parsed", "url", "computed", "unknownCase"] {
+    for name in [
+      "failable", "throwing", "asynchronous", "parsed", "url", "computed", "unknownCase", "mixedArray", "emptyArray",
+      "unknownMember", "method", "loop",
+    ] {
       #expect(types[name] == nil, "\(name) was inferred as \(types[name] ?? "")")
       #expect(skipped.contains("Event.\(name)"), "\(name) was skipped without a diagnostic")
     }
@@ -213,15 +240,13 @@ struct InferredPropertyTypeSuite {
   ///   type could be taken from the syntax. A type nested in a generic type, like `Filter()` in
   ///   `Tank<Fish>`, is a `Tank<Fish>.Filter`, which would need the enclosing generic arguments.
   /// - `-1.5`: like `-1`, a negated float literal could be a `Double`.
-  /// - `[1, 2]`, `["a": 1]`: collection literals whose elements are all literals of one kind could
-  ///   be `[Int]` and `[String: Int]`.
+  /// - `["a": 1]`: a dictionary literal whose keys and values are all literals of one kind could be
+  ///   `[String: Int]`.
   /// - `1 + 2`: arithmetic on literals of one kind could take the literal's default type, as long
   ///   as no custom operator overload is in scope.
   /// - `FishTank()`: a class whose stored properties all have initial values gets an implicit
   ///   `init()`, like a struct's memberwise initializer.
   /// - `Metadata.init()`: an explicit `.init` is the same call as `Metadata()`.
-  /// - `Metadata.standard`: a static property is only known to be a `Metadata` once its own type is
-  ///   known.
   /// - `String()`: standard library initializers that can't fail could be listed explicitly.
   @Test func initialValuesNotSupportedYetAreSkipped() throws {
     let (result, sink) = try analyzeSource()
@@ -229,8 +254,8 @@ struct InferredPropertyTypeSuite {
     let skipped = sink.diagnostics.map(\.declarationName)
     for name in [
       "genericInferredArguments", "genericExplicitArguments", "genericEnumCase", "genericEnumCaseExplicitArguments",
-      "negativeDouble", "array", "dictionary", "arithmetic", "classImplicitInit", "explicitInit", "staticMember",
-      "genericTypealias", "stdlibInit",
+      "negativeDouble", "dictionary", "arithmetic", "classImplicitInit", "explicitInit", "genericTypealias",
+      "stdlibInit",
     ] {
       #expect(types[name] == nil, "\(name) was inferred as \(types[name] ?? "")")
       #expect(skipped.contains("Unsupported.\(name)"), "\(name) was skipped without a diagnostic")

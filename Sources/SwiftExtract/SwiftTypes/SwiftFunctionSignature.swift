@@ -388,7 +388,11 @@ extension SwiftFunctionSignature {
   /// - an enum case: `Style.linear`, `Style.custom(2)`;
   /// - an initializer call `T(...)` (or `A.B(...)`, `Self(...)`), when `T` is declared in the analyzed
   ///   sources and the initializer it calls can't fail: a matching `init` that isn't `init?`, `init!`,
-  ///   `throws` or `async`, or a struct's implicit memberwise initializer.
+  ///   `throws` or `async`, or a struct's implicit memberwise initializer;
+  /// - an array literal whose elements all have the same such type: `[1, 2]`, `[Style.linear]`;
+  /// - a property declared in the body of a type, read from the type or from a value whose type is
+  ///   decided like this: `Metadata.standard`, `Metadata().count`. Its type is its annotation, or is
+  ///   decided by its own initial value the same way.
   ///
   /// Generic types are left out, since the expression doesn't spell out their generic arguments:
   /// `Tank(fish: [1])` is a `Tank<Int>`.
@@ -397,8 +401,13 @@ extension SwiftFunctionSignature {
   static func inferredType(
     of expr: ExprSyntax,
     enclosingType: SwiftType?,
-    lookupContext: SwiftTypeLookupContext
+    lookupContext: SwiftTypeLookupContext,
+    depth: Int = 0
   ) -> SwiftType? {
+    // Properties can refer to each other, `static let a = T.b` and `static let b = T.a`, which Swift rejects.
+    guard depth < 8 else {
+      return nil
+    }
     let knownTypes = SwiftKnownTypes(symbolTable: lookupContext.symbolTable)
     if expr.is(IntegerLiteralExprSyntax.self) {
       return knownTypes.int
@@ -449,7 +458,57 @@ extension SwiftFunctionSignature {
     {
       return type
     }
+    // `[a, b]`, when every element has the same type.
+    if let array = expr.as(ArrayExprSyntax.self), let first = array.elements.first,
+      let element = inferredType(
+        of: first.expression,
+        enclosingType: enclosingType,
+        lookupContext: lookupContext,
+        depth: depth + 1
+      ),
+      array.elements.dropFirst().allSatisfy({
+        inferredType(of: $0.expression, enclosingType: enclosingType, lookupContext: lookupContext, depth: depth + 1)
+          == element
+      })
+    {
+      return knownTypes.arraySugar(element)
+    }
+    if call == nil, let member = expr.as(MemberAccessExprSyntax.self), let base = member.base {
+      let name = member.declName.baseName.text
+      // `T.property`, a static property of `T`.
+      if let type = namedType(base, enclosingType: enclosingType, lookupContext: lookupContext) {
+        return propertyType(name, isStatic: true, of: type, lookupContext: lookupContext, depth: depth)
+      }
+      // `value.property`, an instance property of the value's type.
+      if let type = inferredType(of: base, enclosingType: enclosingType, lookupContext: lookupContext, depth: depth + 1) {
+        return propertyType(name, isStatic: false, of: type, lookupContext: lookupContext, depth: depth)
+      }
+    }
     return nil
+  }
+
+  /// The type of a property declared in the body of `type`: its annotation, or the type its initial
+  /// value decides. Properties declared in extensions aren't visible here.
+  private static func propertyType(
+    _ name: String,
+    isStatic: Bool,
+    of type: SwiftType,
+    lookupContext: SwiftTypeLookupContext,
+    depth: Int
+  ) -> SwiftType? {
+    guard case .nominal(let nominal) = type, nominal.nominalTypeDecl.kind != .protocol,
+      let (variable, binding) = nominal.nominalTypeDecl.property(named: name, isStatic: isStatic)
+    else {
+      return nil
+    }
+    if let annotation = variable.typeAnnotation(of: binding)?.type {
+      return concreteSelfType(annotation, enclosingType: type, lookupContext: lookupContext)
+        ?? (try? SwiftType(annotation, lookupContext: lookupContext))
+    }
+    guard let initialValue = binding.initializer?.value else {
+      return nil
+    }
+    return inferredType(of: initialValue, enclosingType: type, lookupContext: lookupContext, depth: depth + 1)
   }
 
   /// The non-generic nominal type an expression names: `Foo`, `A.B` or `Self`, looked up in the
@@ -884,6 +943,25 @@ extension SwiftNominalTypeDeclaration {
           $0.name.text == name && ($0.parameterClause != nil) == called
         } ?? false
       }
+  }
+
+  /// The property `name` declared in this type's body, static or not.
+  fileprivate func property(named name: String, isStatic: Bool) -> (VariableDeclSyntax, PatternBindingSyntax)? {
+    for member in syntax.memberBlock.members {
+      guard let variable = member.decl.as(VariableDeclSyntax.self),
+        variable.modifiers.contains(where: {
+          $0.name.tokenKind == .keyword(.static) || $0.name.tokenKind == .keyword(.class)
+        }) == isStatic
+      else {
+        continue
+      }
+      if let binding = variable.bindings.first(where: {
+        $0.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == name
+      }) {
+        return (variable, binding)
+      }
+    }
+    return nil
   }
 
   /// Whether a call with these argument labels calls an initializer of this type: one declared in its
