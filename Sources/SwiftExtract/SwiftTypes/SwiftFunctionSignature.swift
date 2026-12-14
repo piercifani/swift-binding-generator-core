@@ -404,7 +404,8 @@ extension SwiftFunctionSignature {
     lookupContext: SwiftTypeLookupContext,
     depth: Int = 0
   ) -> SwiftType? {
-    // Properties can refer to each other, `static let a = T.b` and `static let b = T.a`, which Swift rejects.
+    // Reading a property follows its initial value, which can read another property. Stop after a few
+    // steps so properties that refer to each other in a cycle (which Swift rejects) can't recurse forever.
     guard depth < 8 else {
       return nil
     }
